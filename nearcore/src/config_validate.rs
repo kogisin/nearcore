@@ -1,5 +1,6 @@
-use near_chain_configs::{DumpConfig, ExternalStorageLocation, StateSyncConfig, SyncConfig};
+use near_chain_configs::{DumpConfig, ExternalStorageLocation, SyncConfig};
 use near_config_utils::{ValidationError, ValidationErrors};
+use near_store::archive::cloud_storage::opener::CloudStorageOpener;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -31,13 +32,10 @@ impl<'a> ConfigValidator<'a> {
 
     /// this function would check all conditions, and add all error messages to ConfigValidator.errors
     fn validate_all_conditions(&mut self) {
-        self.validate_cold_store_config();
         self.validate_cloud_archival_config();
+        self.validate_cold_store_config();
+        self.validate_state_sync_config();
         self.validate_tracked_shards_config();
-
-        if let Some(state_sync) = &self.config.state_sync {
-            self.validate_state_sync_config(&state_sync);
-        }
 
         if self.config.consensus.min_block_production_delay
             > self.config.consensus.max_block_production_delay
@@ -143,7 +141,10 @@ impl<'a> ConfigValidator<'a> {
         }
     }
 
-    fn validate_state_sync_config(&mut self, state_sync: &StateSyncConfig) {
+    fn validate_state_sync_config(&mut self) {
+        let Some(state_sync) = &self.config.state_sync else {
+            return;
+        };
         if let Some(dump_config) = &state_sync.dump {
             self.validate_state_dumper_config(dump_config);
         }
@@ -223,15 +224,42 @@ impl<'a> ConfigValidator<'a> {
     }
 
     fn validate_cloud_archival_config(&mut self) {
-        if !self.config.archive && self.config.cloud_storage.is_some() {
-            let error_message =
-                "`archive` is false, but `cloud_storage` is configured.".to_string();
+        let Some(cloud_archival_config) = &self.config.cloud_archival else {
+            if self.config.cloud_archival_writer.is_some() {
+                let error_message =
+                    "`cloud_archival_writer` is enabled, but `cloud_archival` is disabled."
+                        .to_string();
+                self.validation_errors.push_config_semantics_error(error_message);
+            }
+            return;
+        };
+        if !CloudStorageOpener::is_storage_location_supported(&cloud_archival_config.location) {
+            let error_message = format!(
+                "{} is not supported cloud storage location.",
+                cloud_archival_config.location.name()
+            );
             self.validation_errors.push_config_semantics_error(error_message);
         }
-        // TODO(cloud_archival) Allow for cloud storage independently of cold store.
-        if self.config.cloud_storage.is_some() && self.config.cold_store.is_none() {
+
+        if !self.config.archive {
+            let error_message = "`archive` is false, but `cloud_archival` is enabled.".to_string();
+            self.validation_errors.push_config_semantics_error(error_message);
+        }
+        if self.config.cloud_archival_writer.is_none() && self.config.cold_store.is_none() {
             let error_message =
-                "`cloud_storage` is configured but `cold_store` is not.".to_string();
+                "Cloud archival is enabled in reader mode, but `cold_store` is missing."
+                    .to_string();
+            self.validation_errors.push_config_semantics_error(error_message);
+        }
+
+        let Some(writer_config) = &self.config.cloud_archival_writer else {
+            return;
+        };
+        let tracked_shards = self.config.tracked_shards_config();
+        if !tracked_shards.tracks_non_empty_subset_of_shards() && !writer_config.archive_block_data
+        {
+            let error_message =
+                "`cloud_archival_writer` must track at least one shard unless it is configured to `archive_block_data` only.".to_string();
             self.validation_errors.push_config_semantics_error(error_message);
         }
     }
@@ -270,7 +298,8 @@ impl<'a> ConfigValidator<'a> {
 
 #[cfg(test)]
 mod tests {
-    use near_chain_configs::TrackedShardsConfig;
+    use near_chain_configs::{StateSyncConfig, TrackedShardsConfig};
+    use near_store::archive::cloud_storage::config::test_cloud_archival_config;
 
     use super::*;
 
@@ -377,6 +406,61 @@ mod tests {
         let mut state_sync_config = StateSyncConfig::default();
         state_sync_config.parts_compression_lvl = 23;
         config.state_sync = Some(state_sync_config);
+        validate_config(&config).unwrap();
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "\\nconfig.json semantic issue: `archive` is false, but `cloud_archival` is enabled."
+    )]
+    fn test_cloud_archival_set_archive_is_false() {
+        let mut config = Config::default();
+        config.cloud_archival = Some(test_cloud_archival_config(""));
+        config.archive = false;
+        validate_config(&config).unwrap();
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "\\nconfig.json semantic issue: `cloud_archival_writer` is enabled, but `cloud_archival` is disabled."
+    )]
+    fn test_cloud_archival_writer_set_but_cloud_archival_disabled() {
+        let mut config = Config::default();
+        config.cloud_archival_writer = Some(Default::default());
+        validate_config(&config).unwrap();
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "\\nconfig.json semantic issue: Cloud archival is enabled in reader mode, but `cold_store` is missing."
+    )]
+    fn test_cloud_archival_reader_without_cold_store() {
+        let mut config = Config::default();
+        config.cloud_archival = Some(test_cloud_archival_config(""));
+        validate_config(&config).unwrap();
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "\\nconfig.json semantic issue: `cloud_archival_writer` must track at least one shard unless it is configured to `archive_block_data` only."
+    )]
+    fn test_cloud_archival_writer_tracks_no_shards() {
+        let mut config = Config::default();
+        config.cloud_archival = Some(test_cloud_archival_config(""));
+        config.cloud_archival_writer = Some(Default::default());
+        validate_config(&config).unwrap();
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "\\nconfig.json semantic issue: S3 is not supported cloud storage location."
+    )]
+    fn test_cloud_archival_storage_s3_not_supported() {
+        let mut config = Config::default();
+        let mut cloud_archival_config = test_cloud_archival_config("");
+        cloud_archival_config.location =
+            ExternalStorageLocation::S3 { bucket: "".into(), region: "".into() };
+        config.cloud_archival = Some(cloud_archival_config);
         validate_config(&config).unwrap();
     }
 }

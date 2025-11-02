@@ -1,7 +1,6 @@
 use crate::config::{CongestionControlConfig, WitnessConfig};
 use crate::{ActionCosts, ExtCosts, Fee, ParameterCost};
 use near_account_id::AccountId;
-use near_primitives_core::serialize::dec_format;
 use near_primitives_core::types::Balance;
 use near_primitives_core::types::Gas;
 use num_rational::Rational32;
@@ -12,8 +11,6 @@ use num_rational::Rational32;
 pub struct RuntimeConfigView {
     /// Amount of yN per byte required to have on the account.  See
     /// <https://nomicon.io/Economics/Economic#state-stake> for details.
-    #[serde(with = "dec_format")]
-    #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub storage_amount_per_byte: Balance,
     /// Costs of different actions that need to be performed when sending and
     /// processing transaction and receipts.
@@ -223,6 +220,10 @@ pub struct VMConfigView {
     pub grow_mem_cost: u32,
     /// Gas cost of a regular operation.
     pub regular_op_cost: u32,
+    /// Base gas cost of a linear operation
+    pub linear_op_base_cost: u64,
+    /// Unit gas cost of a linear operation
+    pub linear_op_unit_cost: u64,
 
     /// See [VMConfig::vm_kind](crate::vm::Config::vm_kind).
     pub vm_kind: crate::vm::VMKind,
@@ -234,6 +235,8 @@ pub struct VMConfigView {
     pub global_contract_host_fns: bool,
     /// See [VMConfig::reftypes_bulk_memory](crate::vm::Config::reftypes_bulk_memory).
     pub reftypes_bulk_memory: bool,
+    /// See [VMConfig::deterministic_account_ids](crate::vm::Config::deterministic_account_ids).
+    pub deterministic_account_ids: bool,
 
     /// See [VMConfig::storage_get_mode](crate::vm::Config::storage_get_mode).
     pub storage_get_mode: crate::vm::StorageGetMode,
@@ -257,6 +260,8 @@ impl From<crate::vm::Config> for VMConfigView {
             ext_costs: ExtCostsConfigView::from(config.ext_costs),
             grow_mem_cost: config.grow_mem_cost,
             regular_op_cost: config.regular_op_cost,
+            linear_op_base_cost: config.linear_op_base_cost,
+            linear_op_unit_cost: config.linear_op_unit_cost,
             discard_custom_sections: config.discard_custom_sections,
             limit_config: config.limit_config,
             storage_get_mode: config.storage_get_mode,
@@ -267,6 +272,7 @@ impl From<crate::vm::Config> for VMConfigView {
             saturating_float_to_int: config.saturating_float_to_int,
             global_contract_host_fns: config.global_contract_host_fns,
             reftypes_bulk_memory: config.reftypes_bulk_memory,
+            deterministic_account_ids: config.deterministic_account_ids,
         }
     }
 }
@@ -277,6 +283,8 @@ impl From<VMConfigView> for crate::vm::Config {
             ext_costs: crate::ExtCostsConfig::from(view.ext_costs),
             grow_mem_cost: view.grow_mem_cost,
             regular_op_cost: view.regular_op_cost,
+            linear_op_base_cost: view.linear_op_base_cost,
+            linear_op_unit_cost: view.linear_op_unit_cost,
             discard_custom_sections: view.discard_custom_sections,
             limit_config: view.limit_config,
             storage_get_mode: view.storage_get_mode,
@@ -287,6 +295,7 @@ impl From<VMConfigView> for crate::vm::Config {
             saturating_float_to_int: view.saturating_float_to_int,
             global_contract_host_fns: view.global_contract_host_fns,
             reftypes_bulk_memory: view.reftypes_bulk_memory,
+            deterministic_account_ids: view.deterministic_account_ids,
         }
     }
 }

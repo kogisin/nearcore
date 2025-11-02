@@ -1,7 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 use anyhow::Context;
-use near_async::messaging::IntoMultiSender;
+use near_async::time::Clock;
 use near_config_utils::DownloadConfigType;
 use nearcore::NearNode;
 use tokio::sync::mpsc;
@@ -19,9 +19,8 @@ pub use near_indexer_primitives::{
 
 use near_async::ActorSystem;
 use near_epoch_manager::shard_tracker::ShardTracker;
-pub use streamer::build_streamer_message;
-
-use crate::streamer::{IndexerClientFetcher, IndexerViewClientFetcher};
+use streamer::{IndexerClientFetcher, IndexerViewClientFetcher};
+pub use streamer::{build_streamer_message, start};
 
 mod streamer;
 
@@ -126,7 +125,7 @@ pub struct Indexer {
 
 impl Indexer {
     /// Initialize Indexer by configuring `nearcore`
-    pub fn new(indexer_config: IndexerConfig) -> anyhow::Result<Self> {
+    pub async fn new(indexer_config: IndexerConfig) -> anyhow::Result<Self> {
         tracing::info!(
             target: INDEXER,
             home_dir = ?indexer_config.home_dir,
@@ -136,10 +135,11 @@ impl Indexer {
             indexer_config.load_near_config().context("failed to load near config")?;
         let nearcore::NearNode { client, view_client, shard_tracker, .. } =
             Self::start_near_node(&indexer_config, near_config.clone())
+                .await
                 .context("failed to start near node as part of indexer")?;
         Ok(Self {
-            view_client: IndexerViewClientFetcher::new(view_client.into_multi_sender()),
-            client: IndexerClientFetcher::new(client.into_multi_sender()),
+            view_client: IndexerViewClientFetcher::from(view_client),
+            client: IndexerClientFetcher::from(client),
             near_config,
             indexer_config,
             shard_tracker,
@@ -149,7 +149,7 @@ impl Indexer {
     pub fn start_near_node(
         indexer_config: &IndexerConfig,
         near_config: NearConfig,
-    ) -> anyhow::Result<NearNode> {
+    ) -> impl Future<Output = anyhow::Result<NearNode>> {
         nearcore::start_with_config(&indexer_config.home_dir, near_config, ActorSystem::new())
     }
 
@@ -159,10 +159,8 @@ impl Indexer {
         near_node: &NearNode,
     ) -> Self {
         Self {
-            view_client: IndexerViewClientFetcher::new(
-                near_node.view_client.clone().into_multi_sender(),
-            ),
-            client: IndexerClientFetcher::new(near_node.client.clone().into_multi_sender()),
+            view_client: IndexerViewClientFetcher::from(near_node.view_client.clone()),
+            client: IndexerClientFetcher::from(near_node.client.clone()),
             near_config,
             indexer_config,
             shard_tracker: near_node.shard_tracker.clone(),
@@ -179,6 +177,7 @@ impl Indexer {
             self.indexer_config.clone(),
             self.near_config.config.store.clone(),
             sender,
+            Clock::real(),
         ));
         receiver
     }
@@ -205,5 +204,6 @@ pub fn indexer_init_configs(
         params.download_config_url.as_deref(),
         params.boot_nodes.as_deref(),
         params.max_gas_burnt_view,
+        None,
     )
 }
